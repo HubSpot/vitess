@@ -1,0 +1,225 @@
+/*
+Copyright 2026 The Vitess Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package logic
+
+import (
+	"errors"
+	"path"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"vitess.io/vitess/go/vt/topo"
+	"vitess.io/vitess/go/vt/topo/memorytopo"
+)
+
+const testRingHeartbeat = time.Second
+
+// advance moves the clock forward and waits for the heartbeats that are due by
+// then to be written.
+func advance(d time.Duration) {
+	time.Sleep(d)
+	synctest.Wait()
+}
+
+// newTestRing starts the given members of one ring over a single topology
+// server, and returns them along with the topology's fault injector.
+func newTestRing(t *testing.T, ids ...string) (map[string]*ringMembership, *memorytopo.Factory) {
+	t.Helper()
+	ts, factory := memorytopo.NewServerAndFactory(t.Context())
+	t.Cleanup(ts.Close)
+	conn, err := ts.ConnForCell(t.Context(), topo.GlobalCell)
+	require.NoError(t, err)
+	members := make(map[string]*ringMembership, len(ids))
+	for _, id := range ids {
+		members[id] = newRingMembership(conn, id, nil, testRingHeartbeat)
+	}
+	t.Cleanup(func() {
+		for _, member := range members {
+			if member.done != nil {
+				member.stop()
+				<-member.done
+			}
+		}
+	})
+	return members, factory
+}
+
+// observePeers returns the peers that the member counts after it observes the ring.
+func observePeers(t *testing.T, member *ringMembership) []string {
+	t.Helper()
+	view := member.observe(t.Context(), time.Now())
+	require.NotNil(t, view, "%s must know the ring", member.self)
+	member.view = view
+	return view.peers
+}
+
+// TestRingMembership_JoiningMemberIsCountedOnceWarm verifies that a member that
+// joins is only counted by the others after they have seen it for a full TTL,
+// while it counts itself right away. The other members keep watching the shards
+// that it takes over until then.
+func TestRingMembership_JoiningMemberIsCountedOnceWarm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b", "c")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "a counts b after seeing it for a full TTL")
+
+		ring["c"].start()
+		synctest.Wait()
+		assert.Empty(t, observePeers(t, ring["c"]), "c has not seen a and b for a TTL yet, so it ranks itself alone")
+		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "a does not count c yet")
+
+		advance(2 * testRingHeartbeat)
+		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "a does not count c before a full TTL")
+		advance(testRingHeartbeat)
+		assert.Equal(t, []string{"b", "c"}, observePeers(t, ring["a"]), "a counts c after a full TTL")
+		assert.Equal(t, []string{"a", "b"}, observePeers(t, ring["c"]), "c counts a and b after a full TTL")
+	})
+}
+
+// TestRingMembership_MemberThatStopsIsDroppedAfterTTL verifies that the other
+// members stop counting a member that stops without leaving once its
+// registration has not changed for a TTL, and remove its registration.
+func TestRingMembership_MemberThatStopsIsDroppedAfterTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b"}, observePeers(t, ring["a"]))
+
+		ring["b"].stop()
+		<-ring["b"].done
+		advance(testRingHeartbeat)
+		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "b is still counted within the TTL")
+		advance(testRingHeartbeat * ringTTLBeats)
+		assert.Empty(t, observePeers(t, ring["a"]), "b is not counted after its registration stopped changing for a TTL")
+
+		_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "b"))
+		assert.True(t, topo.IsErrType(err, topo.NoNode), "the registration of b must be removed, got %v", err)
+	})
+}
+
+// TestRingMembership_LeavingMemberIsDroppedAtOnce verifies that a member that
+// leaves is not counted by the others at their next observation, without waiting
+// for its registration to expire.
+func TestRingMembership_LeavingMemberIsDroppedAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b"}, observePeers(t, ring["a"]))
+
+		ring["b"].leave()
+		assert.Empty(t, observePeers(t, ring["a"]))
+	})
+}
+
+// TestRingMembership_UnregisteredMemberWatchesEverything verifies that a member
+// whose own registration is missing watches every shard, rather than ranking
+// itself against members that do not count it.
+func TestRingMembership_UnregisteredMemberWatchesEverything(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b")
+		ring["b"].start()
+		synctest.Wait()
+
+		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "a has not registered")
+
+		ring["a"].start()
+		synctest.Wait()
+		assert.NotNil(t, ring["a"].observe(t.Context(), time.Now()), "a has registered")
+
+		ring["a"].stop()
+		<-ring["a"].done
+		advance(testRingHeartbeat * ringTTLBeats)
+		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "the registration of a has lapsed")
+	})
+}
+
+// TestRingMembership_UnreadableRingKeepsViewForOneTTL verifies that a member
+// keeps ranking against the last members it read for a TTL when the topology
+// server cannot be read, and then watches every shard.
+func TestRingMembership_UnreadableRingKeepsViewForOneTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, factory := newTestRing(t, "a", "b")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b"}, observePeers(t, ring["a"]))
+
+		factory.SetError(errors.New("topo down"))
+		advance(testRingHeartbeat)
+		assert.Equal(t, []string{"b"}, ring["a"].observe(t.Context(), time.Now()).peers, "the previous members are kept within the TTL")
+		advance(testRingHeartbeat * ringTTLBeats)
+		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "every shard is watched once the members are stale")
+	})
+}
+
+// TestRingMembership_RegistrationThatNeverChangesIsNeverCounted verifies that a
+// registration left behind by an instance that is gone, which a member that
+// just started reads for the first time, is not counted and is removed.
+func TestRingMembership_RegistrationThatNeverChangesIsNeverCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a")
+		ring["a"].start()
+		synctest.Wait()
+		_, err := ring["a"].conn.Create(t.Context(), path.Join(ring["a"].dir, "gone"), []byte(`{"beat":7}`))
+		require.NoError(t, err)
+
+		for range 2 * ringTTLBeats {
+			assert.Empty(t, observePeers(t, ring["a"]))
+			advance(testRingHeartbeat)
+		}
+		_, _, err = ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "gone"))
+		assert.True(t, topo.IsErrType(err, topo.NoNode), "the stale registration must be removed, got %v", err)
+	})
+}
+
+// TestRingMembership_ClustersToWatchSelectTheRing verifies that instances only
+// rank shards against instances that watch the same clusters.
+func TestRingMembership_ClustersToWatchSelectTheRing(t *testing.T) {
+	ring := func(clusters ...string) string {
+		return newRingMembership(nil, "a", clusters, testRingHeartbeat).dir
+	}
+	assert.Equal(t, ring("ks1", "ks2"), ring("ks2", "ks1"), "the order of the clusters does not matter")
+	assert.NotEqual(t, ring("ks1"), ring("ks2"))
+	assert.NotEqual(t, ring("ks1"), ring())
+}

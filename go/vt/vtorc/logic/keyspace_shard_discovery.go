@@ -88,7 +88,7 @@ func RefreshKeyspaceAndShard(keyspaceName string, shardName string) error {
 // shouldWatchShard returns true if a shard is within the shardsToWatch
 // ranges for it's keyspace.
 func shouldWatchShard(shard *topo.ShardInfo) bool {
-	if ringSize > 1 && !isInRingSegment(shard.Keyspace(), shard.ShardName(), ringIndex, ringSize, ringWatchersPerShard) {
+	if !shouldWatchInRing(shard.Keyspace(), shard.ShardName()) {
 		return false
 	}
 	if len(shardsToWatch) == 0 {
@@ -141,7 +141,7 @@ func refreshAllShards(ctx context.Context, keyspaceName string) error {
 	// get all shards for keyspace name.
 	shardInfos, err := ts.FindAllShardsInKeyspace(ctx, keyspaceName, &topo.FindAllShardsInKeyspaceOptions{
 		// Fetch shard records concurrently to speed up discovery. Note that
-		// ring partitioning (--vtorc-ring-size) filters shards only after this
+		// ring partitioning (--vtorc-ring-watchers-per-shard) filters shards only after this
 		// call, so every instance still fetches every shard record here on each
 		// refresh; a larger ring multiplies these topo reads rather than
 		// dividing them. Operators running many instances should size the ring

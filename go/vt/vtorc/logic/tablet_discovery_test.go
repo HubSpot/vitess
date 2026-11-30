@@ -225,14 +225,22 @@ func TestShouldWatchTablet(t *testing.T) {
 	}
 }
 
-// setRingConfig sets the consistent hash ring flags for the duration of a test.
+// setRingConfig sets the consistent hash ring for the duration of a test: this
+// instance is member index of a ring of size, or does not know the ring members
+// if size is 0.
 func setRingConfig(t *testing.T, size, index, watchersPerShard int) {
 	t.Helper()
-	origSize, origIndex, origWatchers := ringSize, ringIndex, ringWatchersPerShard
+	origWatchers := ringWatchersPerShard
 	t.Cleanup(func() {
-		ringSize, ringIndex, ringWatchersPerShard = origSize, origIndex, origWatchers
+		ringWatchersPerShard = origWatchers
+		ringCurrentView.Store(nil)
 	})
-	ringSize, ringIndex, ringWatchersPerShard = size, index, watchersPerShard
+	ringWatchersPerShard = watchersPerShard
+	if size == 0 {
+		ringCurrentView.Store(nil)
+		return
+	}
+	ringCurrentView.Store(ringViewOf(index, size))
 }
 
 // TestShouldWatchTablet_Ring tests that the consistent hash ring gates which
@@ -268,6 +276,7 @@ func TestShouldWatchTablet_Ring(t *testing.T) {
 		{name: "ring watcher of another keyspace", ringSize: 4, ringIndex: 2, watchersPerShard: 1, tablet: otherZero, want: true},
 		{name: "ring non-watcher of another keyspace", ringSize: 4, ringIndex: 0, watchersPerShard: 1, tablet: otherZero, want: false},
 		{name: "ring size at watchers per shard watches everything", ringSize: 3, ringIndex: 1, watchersPerShard: 3, tablet: otherZero, want: true},
+		{name: "unknown ring members watches everything", ringSize: 0, watchersPerShard: 1, tablet: otherZero, want: true},
 		{name: "ring watcher and in clusters", ringSize: 4, ringIndex: 0, watchersPerShard: 1, clusters: []string{"ks"}, tablet: ksMinus80, want: true},
 		{name: "ring watcher but outside clusters", ringSize: 4, ringIndex: 0, watchersPerShard: 1, clusters: []string{"ks/-80"}, tablet: ks80Plus, want: false},
 		{name: "in clusters but not a ring watcher", ringSize: 4, ringIndex: 1, watchersPerShard: 1, clusters: []string{"ks/-80"}, tablet: ksMinus80, want: false},

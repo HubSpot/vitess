@@ -17,23 +17,21 @@ limitations under the License.
 package logic
 
 import (
-	"strconv"
-
 	"github.com/cespare/xxhash/v2"
 )
 
-// ringWeight returns the rendezvous-hashing (HRW) weight of a ring index for a
-// keyspace/shard key. The weight depends only on the (index, key) pair and not
-// on the rest of the ring, which is what keeps ownership stable as the ring
-// resizes: adding or removing a different index never changes this value.
+// ringWeight returns the rendezvous-hashing (HRW) weight of a ring member for a
+// keyspace/shard key. The weight depends only on the (member, key) pair and not
+// on the rest of the ring, which is what keeps ownership stable as members join
+// and leave: adding or removing a different member never changes this value.
 //
 // xxhash is used (rather than a weaker hash such as fnv) because HRW relies on
-// the per-index weights for a given key being effectively independent; xxhash's
-// avalanche gives that when only the index prefix changes. This mirrors the
+// the per-member weights for a given key being effectively independent; xxhash's
+// avalanche gives that when only the member prefix changes. This mirrors the
 // rendezvous hashing already used by vtgate's balancer (tabletWeight).
-func ringWeight(ringIndex int, keyspaceShard string) uint64 {
+func ringWeight(member, keyspaceShard string) uint64 {
 	h := xxhash.New()
-	_, _ = h.WriteString(strconv.Itoa(ringIndex))
+	_, _ = h.WriteString(member)
 	_, _ = h.WriteString("#")
 	_, _ = h.WriteString(keyspaceShard)
 	return h.Sum64()
@@ -41,55 +39,32 @@ func ringWeight(ringIndex int, keyspaceShard string) uint64 {
 
 // higherRank reports whether candidate a outranks candidate b under HRW: the
 // higher weight wins, and equal weights (a vanishingly rare 64-bit collision)
-// break toward the lower index. The tie-break is deterministic so every VTOrc
-// instance computes the same ordering and agrees on the watcher set.
-func higherRank(weightA uint64, indexA int, weightB uint64, indexB int) bool {
+// break toward the lower member id. The tie-break is deterministic so every
+// VTOrc instance computes the same ordering and agrees on the watcher set.
+func higherRank(weightA uint64, memberA string, weightB uint64, memberB string) bool {
 	if weightA != weightB {
 		return weightA > weightB
 	}
-	return indexA < indexB
+	return memberA < memberB
 }
 
-// isInRingSegment reports whether the VTOrc instance with ringIndex is one of
-// the watchersPerShard highest-ranked instances for the keyspace/shard under
-// rendezvous hashing, i.e. whether this instance should watch that shard.
+// isRingWatcher reports whether self is one of the watchersPerShard
+// highest-ranked members of the ring for the keyspace/shard under rendezvous
+// hashing, i.e. whether self should watch that shard. peers are the other
+// members of the ring.
 //
-// Because HRW weights are independent of the candidate set, changing the ring
-// by a single instance moves a shard's top-k set by at most one member, so the
-// old and new watcher sets share at least k-1 instances; a resize of m shares
-// at least max(0, k-m) and can become disjoint once m >= k.
-// TestIsInRingSegment_ResizePreservesCoverage asserts this bound.
-//
-// Turning that set overlap into gap-free live coverage during a resize must
-// account for the restart each instance needs to adopt new ring flags: it is
-// briefly offline while restarting, so it does not watch during that window.
-// With watchersPerShard >= 2, staging the rollout preserves coverage for any
-// resize: bring the instances that will watch a shard under the new size
-// online before the old watchers stop. To grow, start all added indices on the
-// new size before restarting the incumbents onto it; to shrink, restart every
-// surviving instance onto the new size before removing any old index. In
-// arbitrary restart order (any one instance offline at a time) at least one
-// watcher survives only when the old and new watcher sets share >= 2
-// instances, i.e. a change of at most k-2 instances per rollout.
-//
-// When ringSize <= watchersPerShard every instance is always within the top-k,
-// so all instances watch every shard — matching the full-fleet default.
-// Partitioning only reduces per-instance load once ringSize > watchersPerShard.
-func isInRingSegment(keyspace, shard string, ringIndex, ringSize, watchersPerShard int) bool {
-	if ringSize <= watchersPerShard {
-		return true
-	}
+// Because HRW weights are independent of the candidate set, a member joining or
+// leaving moves a shard's top-k set by at most one member. When there are fewer
+// than watchersPerShard members, every member is within the top-k and watches
+// every shard.
+func isRingWatcher(self string, peers []string, keyspace, shard string, watchersPerShard int) bool {
 	key := keyspace + "/" + shard
-	self := ringWeight(ringIndex, key)
-	// This instance is a watcher iff fewer than watchersPerShard other instances
-	// outrank it for this key. Stop early once enough higher-ranked instances
-	// are found.
+	selfWeight := ringWeight(self, key)
+	// self is a watcher iff fewer than watchersPerShard peers outrank it for this
+	// key. Stop early once enough higher-ranked peers are found.
 	higher := 0
-	for i := range ringSize {
-		if i == ringIndex {
-			continue
-		}
-		if higherRank(ringWeight(i, key), i, self, ringIndex) {
+	for _, peer := range peers {
+		if higherRank(ringWeight(peer, key), peer, selfWeight, self) {
 			higher++
 			if higher >= watchersPerShard {
 				return false

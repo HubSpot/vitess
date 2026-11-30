@@ -85,6 +85,11 @@ func closeVTOrc() {
 	hasReceivedSIGTERM.Store(1)
 	// Poke other go routines to stop cleanly here ...
 	_ = inst.AuditOperation("shutdown", nil, "Triggered via SIGTERM")
+	// Leave the ring before waiting for the locks, so that the other instances
+	// take over this instance's shards while it finishes its recoveries.
+	if ringMembers != nil {
+		ringMembers.leave()
+	}
 	// wait for the locks to be released
 	waitForLocksRelease()
 	ts.Close()
@@ -333,6 +338,12 @@ func ContinuousDiscovery() {
 
 // refreshAllInformation refreshes both shard and tablet information. This is meant to be run on tablet topo ticks.
 func refreshAllInformation(ctx context.Context) error {
+	// Update the ring membership first, so that the shard and tablet refreshes
+	// below decide what to watch from the same view of the ring.
+	if ringMembers != nil {
+		ringMembers.refresh(ctx)
+	}
+
 	// Create an errgroup
 	eg, egCtx := errgroup.WithContext(ctx)
 
