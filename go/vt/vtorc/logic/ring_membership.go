@@ -35,6 +35,7 @@ import (
 	"vitess.io/vitess/go/vt/servenv"
 	"vitess.io/vitess/go/vt/topo"
 	"vitess.io/vitess/go/vt/vtorc/config"
+	"vitess.io/vitess/go/vt/vtorc/process"
 )
 
 const (
@@ -124,6 +125,10 @@ type ringMembership struct {
 	// member may go unchanged before it is considered gone.
 	heartbeat time.Duration
 	ttl       time.Duration
+	// ready reports whether this instance is watching the shards that it ranks
+	// itself first for. It only registers once it is, because the others stop
+	// watching those shards as soon as they count it.
+	ready func() bool
 
 	// seen, lastRead and view are only accessed by refresh, which runs from
 	// the discovery loop.
@@ -153,6 +158,7 @@ func newRingMembership(conn topo.Conn, self string, clusters []string, heartbeat
 		self:      self,
 		heartbeat: heartbeat,
 		ttl:       ringTTLBeats * heartbeat,
+		ready:     process.FirstDiscoveryCycleComplete.Load,
 		seen:      make(map[string]*ringObservation),
 	}
 }
@@ -173,7 +179,8 @@ func startRingMembership() error {
 	return nil
 }
 
-// start begins rewriting this instance's registration every heartbeat interval.
+// start begins rewriting this instance's registration every heartbeat interval
+// while it is ready.
 func (m *ringMembership) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stop = cancel
@@ -182,12 +189,15 @@ func (m *ringMembership) start() {
 		defer close(m.done)
 		ticker := time.NewTicker(m.heartbeat)
 		defer ticker.Stop()
-		for beat := 1; ; beat++ {
-			beatCtx, beatCancel := context.WithTimeout(ctx, m.heartbeat)
-			_, err := m.conn.Update(beatCtx, path.Join(m.dir, m.self), fmt.Appendf(nil, `{"beat":%d}`, beat), nil)
-			beatCancel()
-			if err != nil && ctx.Err() == nil {
-				log.Warn("Failed to register in the VTOrc ring", slog.Any("error", err))
+		for beat := 1; ; {
+			if m.ready() {
+				beatCtx, beatCancel := context.WithTimeout(ctx, m.heartbeat)
+				_, err := m.conn.Update(beatCtx, path.Join(m.dir, m.self), fmt.Appendf(nil, `{"beat":%d}`, beat), nil)
+				beatCancel()
+				if err != nil && ctx.Err() == nil {
+					log.Warn("Failed to register in the VTOrc ring", slog.Any("error", err))
+				}
+				beat++
 			}
 			select {
 			case <-ctx.Done():

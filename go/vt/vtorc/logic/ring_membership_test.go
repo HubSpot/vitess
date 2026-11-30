@@ -19,6 +19,7 @@ package logic
 import (
 	"errors"
 	"path"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -50,6 +51,7 @@ func newTestRing(t *testing.T, ids ...string) (map[string]*ringMembership, *memo
 	members := make(map[string]*ringMembership, len(ids))
 	for _, id := range ids {
 		members[id] = newRingMembership(conn, id, nil, testRingHeartbeat)
+		members[id].ready = func() bool { return true }
 	}
 	t.Cleanup(func() {
 		for _, member := range members {
@@ -69,6 +71,29 @@ func observePeers(t *testing.T, member *ringMembership) []string {
 	require.NotNil(t, view, "%s must know the ring", member.self)
 	member.view = view
 	return view.peers
+}
+
+// TestRingMembership_RegistersOnceReady verifies that a member does not
+// register while it is not ready, because the others stop watching the shards
+// that they rank it first for as soon as they count it, and registers within a
+// heartbeat of becoming ready.
+func TestRingMembership_RegistersOnceReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a")
+		var ready atomic.Bool
+		ring["a"].ready = ready.Load
+		ring["a"].start()
+		synctest.Wait()
+
+		advance(2 * testRingHeartbeat)
+		_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "a"))
+		assert.True(t, topo.IsErrType(err, topo.NoNode), "a must not register before it is ready, got %v", err)
+
+		ready.Store(true)
+		advance(testRingHeartbeat)
+		_, _, err = ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "a"))
+		assert.NoError(t, err, "a must register within a heartbeat of becoming ready")
+	})
 }
 
 // TestRingMembership_JoiningMemberIsCountedOnceWarm verifies that a member that

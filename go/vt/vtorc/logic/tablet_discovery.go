@@ -248,16 +248,10 @@ func OpenTabletDiscovery() <-chan time.Time {
 		log.Error("Error parsing --clusters-to-watch", slog.Any("error", err))
 		os.Exit(1)
 	}
-	// Validate the consistent hash ring flag and join the ring.
+	// Validate the consistent hash ring flag.
 	if err := validateRingConfig(ringWatchersPerShard); err != nil {
 		log.Error(err.Error())
 		os.Exit(1)
-	}
-	if ringWatchersPerShard > 0 {
-		if err := startRingMembership(); err != nil {
-			log.Error("Failed to join the VTOrc ring", slog.Any("error", err))
-			os.Exit(1)
-		}
 	}
 	// We refresh all information from the topo once before we start the ticks to do
 	// it on a timer.
@@ -270,6 +264,14 @@ func OpenTabletDiscovery() <-chan time.Time {
 	if err := validateCellsNoRecovery(ctx); err != nil {
 		log.Error("--cells-no-recovery validation failed, shutting down", slog.Any("error", err))
 		os.Exit(1)
+	}
+	// Join the consistent hash ring after the checks that can exit, so that an
+	// instance that exits does not leave a registration behind.
+	if ringWatchersPerShard > 0 {
+		if err := startRingMembership(); err != nil {
+			log.Error("Failed to join the VTOrc ring", slog.Any("error", err))
+			os.Exit(1)
+		}
 	}
 	if err := refreshAllInformation(ctx); err != nil {
 		log.Error("failed to initialize topo information", slog.Any("error", err))
