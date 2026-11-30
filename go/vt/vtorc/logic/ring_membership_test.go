@@ -143,9 +143,11 @@ func TestRingMembership_MemberThatStopsIsDroppedAfterTTL(t *testing.T) {
 
 		ring["b"].stop()
 		<-ring["b"].done
+		for range ringTTLBeats - 1 {
+			advance(testRingHeartbeat)
+			assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "b is still counted within the TTL")
+		}
 		advance(testRingHeartbeat)
-		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "b is still counted within the TTL")
-		advance(testRingHeartbeat * ringTTLBeats)
 		assert.Empty(t, observePeers(t, ring["a"]), "b is not counted after its registration stopped changing for a TTL")
 
 		_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "b"))
@@ -190,8 +192,12 @@ func TestRingMembership_UnregisteredMemberWatchesEverything(t *testing.T) {
 
 		ring["a"].stop()
 		<-ring["a"].done
-		advance(testRingHeartbeat * ringTTLBeats)
-		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "the registration of a has lapsed")
+		var view *ringView
+		for range ringTTLBeats {
+			advance(testRingHeartbeat)
+			view = ring["a"].observe(t.Context(), time.Now())
+		}
+		assert.Nil(t, view, "the registration of a has lapsed")
 	})
 }
 
@@ -215,6 +221,38 @@ func TestRingMembership_UnreadableRingKeepsViewForOneTTL(t *testing.T) {
 		assert.Equal(t, []string{"b"}, ring["a"].observe(t.Context(), time.Now()).peers, "the previous members are kept within the TTL")
 		advance(testRingHeartbeat * ringTTLBeats)
 		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "every shard is watched once the members are stale")
+	})
+}
+
+// TestRingMembership_ReadAfterOutageKeepsLiveMembers verifies that the first
+// read after the topology server could not be read for longer than the TTL does
+// not remove the registrations of the members that are running. Their
+// registrations did not change while the topology server could not be written
+// either, so that says nothing about whether they are running.
+func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, factory := newTestRing(t, "a", "b")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b"}, observePeers(t, ring["a"]))
+
+		factory.SetError(errors.New("topo down"))
+		advance(2 * testRingHeartbeat * ringTTLBeats)
+		factory.SetError(nil)
+
+		view := ring["a"].observe(t.Context(), time.Now())
+		if assert.NotNil(t, view, "a still knows the ring after the outage") {
+			assert.Equal(t, []string{"b"}, view.peers, "b is still counted")
+		}
+		for _, id := range []string{"a", "b"} {
+			_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, id))
+			assert.NoError(t, err, "the registration of %s must not be removed", id)
+		}
 	})
 }
 

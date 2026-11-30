@@ -281,6 +281,14 @@ func (m *ringMembership) read(ctx context.Context, now time.Time) error {
 	if err != nil && !topo.IsErrType(err, topo.NoNode) {
 		return err
 	}
+	if now.Sub(m.lastRead) >= m.ttl {
+		// Registrations that did not change while they could not be read say
+		// nothing about whether their instances are running, so they start
+		// over.
+		for _, observation := range m.seen {
+			observation.lastChange = now
+		}
+	}
 	seen := make(map[string]*ringObservation, len(entries))
 	for _, entry := range entries {
 		filePath := path.Join(m.dir, entry.Name)
