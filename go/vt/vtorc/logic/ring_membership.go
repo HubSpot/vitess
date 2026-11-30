@@ -221,9 +221,13 @@ func (m *ringMembership) leave() {
 }
 
 // refresh reads the ring members and publishes the view that shard ownership
-// is ranked against.
+// is ranked against. Reading takes a call per member, so it is limited to a
+// third of the heartbeat to leave the rest of the refresh pass, which has a
+// heartbeat to complete, to the shard and tablet refreshes.
 func (m *ringMembership) refresh(ctx context.Context) {
-	view := m.observe(ctx, time.Now())
+	readCtx, cancel := context.WithTimeout(ctx, m.heartbeat/3)
+	defer cancel()
+	view := m.observe(readCtx, time.Now())
 	if !view.equal(m.view) {
 		if view == nil {
 			log.Info("VTOrc ring members unknown, watching every shard")

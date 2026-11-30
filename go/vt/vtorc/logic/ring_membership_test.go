@@ -17,6 +17,7 @@ limitations under the License.
 package logic
 
 import (
+	"context"
 	"errors"
 	"path"
 	"sync/atomic"
@@ -93,6 +94,34 @@ func TestRingMembership_RegistersOnceReady(t *testing.T) {
 		advance(testRingHeartbeat)
 		_, _, err = ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, "a"))
 		assert.NoError(t, err, "a must register within a heartbeat of becoming ready")
+	})
+}
+
+// stalledListConn is a topology connection whose directory listings block until
+// their context ends.
+type stalledListConn struct {
+	topo.Conn
+}
+
+func (stalledListConn) ListDir(ctx context.Context, _ string, _ bool) ([]topo.DirEntry, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestRingMembership_RefreshReadIsBounded verifies that reading the ring cannot
+// spend the time that the refresh pass leaves for the shard and tablet
+// refreshes that follow it.
+func TestRingMembership_RefreshReadIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a")
+		member := newRingMembership(stalledListConn{ring["a"].conn}, "a", nil, testRingHeartbeat)
+		t.Cleanup(func() { ringCurrentView.Store(nil) })
+
+		ctx, cancel := context.WithTimeout(t.Context(), testRingHeartbeat)
+		defer cancel()
+		start := time.Now()
+		member.refresh(ctx)
+		assert.Equal(t, testRingHeartbeat/3, time.Since(start), "the read must end after a third of the heartbeat, not when the whole pass ends")
 	})
 }
 
