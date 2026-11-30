@@ -204,6 +204,70 @@ func TestRingMembership_LeavingMemberIsDroppedAtOnce(t *testing.T) {
 	})
 }
 
+// TestRingMembership_LeftMemberKeepsItsView verifies that a member that left
+// the ring does not start watching every shard because its own registration is
+// gone, as it is still finishing the recoveries that it started.
+func TestRingMembership_LeftMemberKeepsItsView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b")
+		t.Cleanup(func() { ringCurrentView.Store(nil) })
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			ring["a"].refresh(t.Context())
+			advance(testRingHeartbeat)
+		}
+		ring["a"].refresh(t.Context())
+		before := ringCurrentView.Load()
+		require.NotNil(t, before)
+		require.Equal(t, []string{"b"}, before.peers)
+
+		ring["a"].leave()
+		ring["a"].refresh(t.Context())
+		assert.Same(t, before, ringCurrentView.Load(), "a keeps the view that it left with")
+	})
+}
+
+// unresponsiveConn is a topology connection whose writes do not return until
+// release is closed, and whose deletions only end with their context.
+type unresponsiveConn struct {
+	topo.Conn
+	release chan struct{}
+}
+
+func (c unresponsiveConn) Update(context.Context, string, []byte, topo.Version) (topo.Version, error) {
+	<-c.release
+	return nil, errors.New("released")
+}
+
+func (c unresponsiveConn) Delete(ctx context.Context, _ string, _ topo.Version) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRingMembership_LeaveIsBounded verifies that leaving the ring ends after
+// the time that it allows for stopping the heartbeat and for removing the
+// registration, however the topology server responds, so that it leaves the
+// rest of the shutdown time for the recoveries that are still running.
+func TestRingMembership_LeaveIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a")
+		release := make(chan struct{})
+		member := newRingMembership(unresponsiveConn{ring["a"].conn, release}, "a", nil, testRingHeartbeat)
+		member.ready = func() bool { return true }
+		member.start()
+		synctest.Wait()
+
+		start := time.Now()
+		member.leave()
+		assert.Equal(t, 2*ringLeaveTimeout, time.Since(start))
+
+		close(release)
+		<-member.done
+	})
+}
+
 // TestRingMembership_UnregisteredMemberWatchesEverything verifies that a member
 // whose own registration is missing watches every shard, rather than ranking
 // itself against members that do not count it.

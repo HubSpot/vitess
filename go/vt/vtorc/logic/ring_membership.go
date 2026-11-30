@@ -45,6 +45,9 @@ const (
 	// ringTTLBeats is how many heartbeat intervals a member may go without
 	// changing its registration before the other members consider it gone.
 	ringTTLBeats = 3
+	// ringLeaveTimeout is how long leaving the ring waits for the heartbeat to
+	// stop, and then how long it waits to remove the registration.
+	ringLeaveTimeout = 2 * time.Second
 )
 
 var (
@@ -138,6 +141,8 @@ type ringMembership struct {
 
 	stop context.CancelFunc
 	done chan struct{}
+	// left is set once this instance has left the ring.
+	left atomic.Bool
 }
 
 // ringObservation is what this instance has seen of one member's registration.
@@ -209,11 +214,19 @@ func (m *ringMembership) start() {
 }
 
 // leave stops the heartbeat and removes this instance's registration, so that
-// the other members take over its shards without waiting for the TTL.
+// the other members take over its shards at their next refresh instead of
+// waiting for the TTL. It takes at most twice ringLeaveTimeout, to leave the
+// time that shutting down allows for the recoveries that are still running. The
+// instance keeps the view that it left with, because it is still watching the
+// shards of its recoveries and would otherwise watch every shard.
 func (m *ringMembership) leave() {
+	m.left.Store(true)
 	m.stop()
-	<-m.done
-	ctx, cancel := context.WithTimeout(context.Background(), topo.RemoteOperationTimeout)
+	select {
+	case <-m.done:
+	case <-time.After(ringLeaveTimeout):
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ringLeaveTimeout)
 	defer cancel()
 	if err := m.conn.Delete(ctx, path.Join(m.dir, m.self), nil); err != nil && !topo.IsErrType(err, topo.NoNode) {
 		log.Warn("Failed to remove the VTOrc ring registration", slog.Any("error", err))
@@ -225,6 +238,9 @@ func (m *ringMembership) leave() {
 // third of the heartbeat to leave the rest of the refresh pass, which has a
 // heartbeat to complete, to the shard and tablet refreshes.
 func (m *ringMembership) refresh(ctx context.Context) {
+	if m.left.Load() {
+		return
+	}
 	readCtx, cancel := context.WithTimeout(ctx, m.heartbeat/3)
 	defer cancel()
 	view := m.observe(readCtx, time.Now())
