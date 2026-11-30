@@ -297,7 +297,14 @@ func (m *ringMembership) read(ctx context.Context, now time.Time) error {
 			continue
 		}
 		if err != nil {
-			return err
+			// One registration that cannot be read must not keep every
+			// instance from reading the ring. Its member stays as it was last
+			// seen until that is a TTL ago.
+			log.Warn("Failed to read a VTOrc ring member", slog.String("member", entry.Name), slog.Any("error", err))
+			if previous := m.seen[entry.Name]; previous != nil && now.Sub(previous.lastChange) < m.ttl {
+				seen[entry.Name] = previous
+			}
+			continue
 		}
 		observation := m.seen[entry.Name]
 		switch {

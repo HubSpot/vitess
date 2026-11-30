@@ -256,6 +256,36 @@ func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 	})
 }
 
+// TestRingMembership_UnreadableRegistrationOnlyDropsItsMember verifies that a
+// registration that cannot be read does not keep the others from being read. Its
+// member is counted for as long as its registration was last seen to change
+// within the TTL, and the other members stay counted.
+func TestRingMembership_UnreadableRegistrationOnlyDropsItsMember(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, factory := newTestRing(t, "a", "b", "c")
+		for _, member := range ring {
+			member.start()
+		}
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b", "c"}, observePeers(t, ring["a"]))
+
+		factory.AddOperationError(memorytopo.Get, "/b$", errors.New("unreadable"))
+		for range ringTTLBeats - 1 {
+			advance(testRingHeartbeat)
+			assert.Equal(t, []string{"b", "c"}, observePeers(t, ring["a"]), "b is still counted within the TTL")
+		}
+		advance(testRingHeartbeat)
+		view := ring["a"].observe(t.Context(), time.Now())
+		if assert.NotNil(t, view, "a still knows the ring") {
+			assert.Equal(t, []string{"c"}, view.peers, "only b is dropped")
+		}
+	})
+}
+
 // TestRingMembership_RegistrationThatNeverChangesIsNeverCounted verifies that a
 // registration left behind by an instance that is gone, which a member that
 // just started reads for the first time, is not counted and is removed.
