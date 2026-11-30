@@ -19,6 +19,7 @@ package logic
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path"
 	"sync/atomic"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"vitess.io/vitess/go/vt/log/logtest"
 	"vitess.io/vitess/go/vt/topo"
 	"vitess.io/vitess/go/vt/topo/memorytopo"
 )
@@ -113,6 +115,7 @@ func (stalledListConn) ListDir(ctx context.Context, _ string, _ bool) ([]topo.Di
 // refreshes that follow it.
 func TestRingMembership_RefreshReadIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
 		ring, _ := newTestRing(t, "a")
 		member := newRingMembership(stalledListConn{ring["a"].conn}, "a", nil, testRingHeartbeat)
 		t.Cleanup(func() { ringCurrentView.Store(nil) })
@@ -122,6 +125,7 @@ func TestRingMembership_RefreshReadIsBounded(t *testing.T) {
 		start := time.Now()
 		member.refresh(ctx)
 		assert.Equal(t, testRingHeartbeat/3, time.Since(start), "the read must end after a third of the heartbeat, not when the whole pass ends")
+		assert.Contains(t, logs.String(), "Failed to read the VTOrc ring members")
 	})
 }
 
@@ -209,6 +213,7 @@ func TestRingMembership_LeavingMemberIsDroppedAtOnce(t *testing.T) {
 // gone, as it is still finishing the recoveries that it started.
 func TestRingMembership_LeftMemberKeepsItsView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logtest.Capture(t, slog.LevelWarn)
 		ring, _ := newTestRing(t, "a", "b")
 		t.Cleanup(func() { ringCurrentView.Store(nil) })
 		ring["a"].start()
@@ -252,6 +257,7 @@ func (c unresponsiveConn) Delete(ctx context.Context, _ string, _ topo.Version) 
 // rest of the shutdown time for the recoveries that are still running.
 func TestRingMembership_LeaveIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
 		ring, _ := newTestRing(t, "a")
 		release := make(chan struct{})
 		member := newRingMembership(unresponsiveConn{ring["a"].conn, release}, "a", nil, testRingHeartbeat)
@@ -265,6 +271,7 @@ func TestRingMembership_LeaveIsBounded(t *testing.T) {
 
 		close(release)
 		<-member.done
+		assert.Contains(t, logs.String(), "Failed to remove the VTOrc ring registration")
 	})
 }
 
@@ -299,6 +306,7 @@ func TestRingMembership_UnregisteredMemberWatchesEverything(t *testing.T) {
 // server cannot be read, and then watches every shard.
 func TestRingMembership_UnreadableRingKeepsViewForOneTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
 		ring, factory := newTestRing(t, "a", "b")
 		ring["a"].start()
 		ring["b"].start()
@@ -314,6 +322,8 @@ func TestRingMembership_UnreadableRingKeepsViewForOneTTL(t *testing.T) {
 		assert.Equal(t, []string{"b"}, ring["a"].observe(t.Context(), time.Now()).peers, "the previous members are kept within the TTL")
 		advance(testRingHeartbeat * ringTTLBeats)
 		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "every shard is watched once the members are stale")
+		assert.Contains(t, logs.String(), "Failed to read the VTOrc ring members")
+		assert.Contains(t, logs.String(), "Failed to register in the VTOrc ring")
 	})
 }
 
@@ -324,6 +334,7 @@ func TestRingMembership_UnreadableRingKeepsViewForOneTTL(t *testing.T) {
 // either, so that says nothing about whether they are running.
 func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
 		ring, factory := newTestRing(t, "a", "b")
 		ring["a"].start()
 		ring["b"].start()
@@ -346,6 +357,7 @@ func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 			_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, id))
 			assert.NoError(t, err, "the registration of %s must not be removed", id)
 		}
+		assert.Contains(t, logs.String(), "Failed to register in the VTOrc ring")
 	})
 }
 
@@ -355,6 +367,7 @@ func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 // within the TTL, and the other members stay counted.
 func TestRingMembership_UnreadableRegistrationOnlyDropsItsMember(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
 		ring, factory := newTestRing(t, "a", "b", "c")
 		for _, member := range ring {
 			member.start()
@@ -376,6 +389,7 @@ func TestRingMembership_UnreadableRegistrationOnlyDropsItsMember(t *testing.T) {
 		if assert.NotNil(t, view, "a still knows the ring") {
 			assert.Equal(t, []string{"c"}, view.peers, "only b is dropped")
 		}
+		assert.Contains(t, logs.String(), "Failed to read a VTOrc ring member")
 	})
 }
 
