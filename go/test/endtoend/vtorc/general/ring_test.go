@@ -30,9 +30,8 @@ import (
 	"vitess.io/vitess/go/vt/vtorc/logic"
 )
 
-// startRingVTOrc starts a single VTOrc with the given extra args (including its
-// own --vtorc-ring-index) and registers it with the cluster so the shared
-// teardown stops it.
+// startRingVTOrc starts a single VTOrc with the given extra args and registers
+// it with the cluster so the shared teardown stops it.
 func startRingVTOrc(t *testing.T, config cluster.VTOrcConfiguration, cell string, extraArgs []string) *cluster.VTOrcProcess {
 	t.Helper()
 	p := clusterInfo.ClusterInstance.NewVTOrcProcess(config, cell)
@@ -71,18 +70,20 @@ func ringRecoveryCount(t *testing.T, vtorc *cluster.VTOrcProcess, recoveryName, 
 	return utils.GetIntFromValue(recoveries[fmt.Sprintf("%s.%s.%s", recoveryName, keyspace, shard)])
 }
 
-// startRingVTOrcs starts one VTOrc per ring index of a ring of the given size
-// and returns them in index order, once each is healthy and publishes the ring
-// configuration it was started with.
+// startRingVTOrcs starts size VTOrcs that form a ring with watchersPerShard
+// watchers per shard, and returns them once each is healthy and publishes the
+// ring configuration it was started with. Recoveries stay disabled until
+// enableRingRecoveries is called, because a VTOrc that has not seen the others
+// yet watches every shard, and the tests need the instance that owns a shard to
+// be the one that recovers it.
 func startRingVTOrcs(t *testing.T, config cluster.VTOrcConfiguration, size, watchersPerShard int) []*cluster.VTOrcProcess {
 	t.Helper()
 	vtorcs := make([]*cluster.VTOrcProcess, 0, size)
-	for index := range size {
+	for range size {
 		// Small reparent timeouts keep the dead-primary recovery quick.
 		vtorcs = append(vtorcs, startRingVTOrc(t, config, cluster.DefaultCell, []string{
-			fmt.Sprintf("--vtorc-ring-size=%d", size),
-			fmt.Sprintf("--vtorc-ring-index=%d", index),
 			fmt.Sprintf("--vtorc-ring-watchers-per-shard=%d", watchersPerShard),
+			"--allow-recovery=false",
 			"--remote-operation-timeout=10s",
 			"--wait-replicas-timeout=5s",
 		}))
@@ -93,17 +94,23 @@ func startRingVTOrcs(t *testing.T, config cluster.VTOrcConfiguration, size, watc
 			return code != 200
 		})
 		require.Equal(t, 200, status)
-		utils.CheckVarExists(t, vtorc, "VtorcRingSize")
-		utils.CheckVarExists(t, vtorc, "VtorcRingIndex")
 		utils.CheckVarExists(t, vtorc, "VtorcRingWatchersPerShard")
-		require.Equal(t, size, utils.GetIntFromValue(vtorc.GetVars()["VtorcRingSize"]))
+		utils.CheckVarExists(t, vtorc, "VtorcRingMembers")
 		require.Equal(t, watchersPerShard, utils.GetIntFromValue(vtorc.GetVars()["VtorcRingWatchersPerShard"]))
 	}
 	return vtorcs
 }
 
+// enableRingRecoveries lets the given VTOrcs run recoveries.
+func enableRingRecoveries(t *testing.T, vtorcs []*cluster.VTOrcProcess) {
+	t.Helper()
+	for _, vtorc := range vtorcs {
+		utils.EnableGlobalRecoveries(t, vtorc)
+	}
+}
+
 // setupRingTablets sets up the tablets but no VTOrcs (count 0); the ring tests
-// start their own with distinct ring indices, which the shared setup cannot do.
+// start their own with the ring flags, which the shared setup cannot do.
 // DurabilityNone so that killing the primary and leaving one replica + one
 // rdonly still promotes cleanly. Under semi_sync the lone surviving rdonly
 // would not ack the new primary, and these tests are about ring ownership of
@@ -190,6 +197,7 @@ func TestConsistentHashRing(t *testing.T) {
 	// Exactly one instance should own (watch) the shard. Identify which.
 	owners, nonOwners := waitForShardWatchers(t, vtorcs, shardKey, 1)
 	owner, nonOwner := owners[0], nonOwners[0]
+	enableRingRecoveries(t, vtorcs)
 
 	// Only the owner elects the initial primary.
 	curPrimary := utils.ShardPrimaryTablet(t, clusterInfo, keyspace, shard0)
@@ -210,13 +218,13 @@ func TestConsistentHashRing(t *testing.T) {
 	requireNoShardActivity(t, nonOwner, keyspace.Name, shard0.Name)
 }
 
-// TestConsistentHashRingWatcherDown brings up three VTOrcs that together form a
-// ring of size 3 with two watchers per shard, so two of them watch the test
-// shard and the third watches none. It verifies the redundancy that more than
-// one watcher per shard provides: with one of the two watchers down, killing
-// the primary still gets it recovered by the remaining watcher, while the
-// instance that is not a watcher of the shard attempts no recovery.
-func TestConsistentHashRingWatcherDown(t *testing.T) {
+// TestConsistentHashRingWatcherTakeover brings up three VTOrcs that together
+// form a ring with two watchers per shard, so two of them watch the test shard
+// and the third watches none. It verifies that when both watchers stop without
+// leaving the ring, the remaining instance takes over the shard once their
+// registrations expire, and recovers the primary when it is killed, while it
+// attempted nothing before.
+func TestConsistentHashRingWatcherTakeover(t *testing.T) {
 	defer utils.PrintVTOrcLogsOnFailure(t, clusterInfo.ClusterInstance)
 
 	config := cluster.VTOrcConfiguration{PreventCrossCellFailover: true}
@@ -228,24 +236,30 @@ func TestConsistentHashRingWatcherDown(t *testing.T) {
 	shardKey := fmt.Sprintf("%s.%s", keyspace.Name, shard0.Name)
 
 	watchers, nonWatchers := waitForShardWatchers(t, vtorcs, shardKey, 2)
-	downWatcher, liveWatcher, nonWatcher := watchers[0], watchers[1], nonWatchers[0]
+	survivor := nonWatchers[0]
+	enableRingRecoveries(t, vtorcs)
 
 	curPrimary := utils.ShardPrimaryTablet(t, clusterInfo, keyspace, shard0)
 	require.NotNil(t, curPrimary, "should have elected a primary")
 
 	replica, rdonly := utils.FindReplicaAndRdonly(t, shard0, curPrimary)
 	utils.CheckReplication(t, clusterInfo, curPrimary, []*cluster.Vttablet{replica, rdonly}, 10*time.Second)
+	requireNoShardActivity(t, survivor, keyspace.Name, shard0.Name)
 
-	// Take one of the two watchers down, then kill the primary. The remaining
-	// watcher must recover the shard on its own.
-	require.NoError(t, downWatcher.TearDown())
-	_, reachable := ringWatchedShards(downWatcher)
-	require.False(t, reachable, "the stopped watcher must be unreachable")
+	// Kill both watchers, so that they cannot remove their registrations. The
+	// survivor ranks itself alone once they have expired, and then watches
+	// the shard.
+	for _, watcher := range watchers {
+		require.NoError(t, watcher.Kill())
+	}
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		watched, ok := ringWatchedShards(survivor)
+		if assert.True(c, ok, "the survivor must be reachable") {
+			assert.Positive(c, utils.GetIntFromValue(watched[shardKey]), "the survivor must take over the shard")
+		}
+	}, 30*time.Second, time.Second)
+
 	killPrimary(t, curPrimary)
-
 	utils.CheckPrimaryTablet(t, clusterInfo, replica, true)
-	utils.WaitForSuccessfulRecoveryCount(t, liveWatcher, logic.RecoverDeadPrimaryRecoveryName, keyspace.Name, shard0.Name, 1)
-
-	// The instance that does not watch the shard did not step in.
-	requireNoShardActivity(t, nonWatcher, keyspace.Name, shard0.Name)
+	utils.WaitForSuccessfulRecoveryCount(t, survivor, logic.RecoverDeadPrimaryRecoveryName, keyspace.Name, shard0.Name, 1)
 }

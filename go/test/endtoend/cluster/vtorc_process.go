@@ -206,6 +206,18 @@ func (orc *VTOrcProcess) TearDown() error {
 	}
 }
 
+// Kill shuts down the running vtorc service immediately, without letting it
+// clean up after itself.
+func (orc *VTOrcProcess) Kill() error {
+	if orc.proc == nil || orc.exit == nil {
+		return nil
+	}
+	_ = orc.proc.Process.Kill()
+	<-orc.exit
+	orc.proc = nil
+	return nil
+}
+
 // GetVars gets the variables exported on the /debug/vars page of VTOrc
 func (orc *VTOrcProcess) GetVars() map[string]any {
 	varsURL := fmt.Sprintf("http://localhost:%d/debug/vars", orc.Port)
