@@ -810,6 +810,20 @@ func TestForgetInstanceAndInstanceIsForgotten(t *testing.T) {
 	}
 }
 
+func TestUnforgetInstance(t *testing.T) {
+	InitializeForgetAliasesCache()
+	oldCache := forgetAliases
+	t.Cleanup(func() { forgetAliases = oldCache })
+	forgetAliases = cache.New(time.Minute, time.Minute)
+
+	alias := &topodatapb.TabletAlias{Cell: "zone1", Uid: 100}
+	forgetAliases.Set(topoproto.TabletAliasString(alias), true, cache.DefaultExpiration)
+	require.True(t, InstanceIsForgotten(alias))
+
+	UnforgetInstance(alias)
+	assert.False(t, InstanceIsForgotten(alias), "the tablet is discovered again")
+}
+
 func TestForgetOrphanedInstances(t *testing.T) {
 	defer db.ClearVTOrcDatabase()
 	for _, query := range initialSQL {

@@ -1164,6 +1164,12 @@ func InstanceIsForgotten(tabletAlias *topodatapb.TabletAlias) bool {
 	return found
 }
 
+// UnforgetInstance lets a tablet that was forgotten be discovered again.
+func UnforgetInstance(tabletAlias *topodatapb.TabletAlias) {
+	initForgetAliasesCache()
+	forgetAliases.Delete(topoproto.TabletAliasString(tabletAlias))
+}
+
 // ForgetInstance removes an instance entry from the vtorc backed database.
 // It may be auto-rediscovered through topology or requested for discovery by multiple means.
 func ForgetInstance(tabletAlias *topodatapb.TabletAlias) error {

@@ -370,6 +370,11 @@ func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
 	refresh()
 	assert.Equal(t, []int{3, 1, 3}, watched(), "the shard is watched again")
 	assert.Equal(t, 6, discovered)
+	// The tablets were forgotten a moment ago, and discovery skips a forgotten
+	// tablet until its entry in the forget cache expires.
+	for _, tablet := range tablets {
+		assert.False(t, inst.InstanceIsForgotten(tablet.Alias), "tablet %s must not stay forgotten once its shard is watched again", topoproto.TabletAliasString(tablet.Alias))
+	}
 }
 
 // TestInitializeShardsToWatch tests that we initialize the shardsToWatch map correctly

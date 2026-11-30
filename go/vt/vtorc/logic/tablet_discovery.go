@@ -412,6 +412,12 @@ func refreshTablets(tablets []*topo.TabletInfo, query string, args []any, loader
 		if !forceRefresh && proto.Equal(tablet, old) {
 			continue
 		}
+		if old == nil {
+			// Forgetting a tablet also keeps it from being discovered for a
+			// while. A tablet in the topology that has no record has to be
+			// discovered now.
+			inst.UnforgetInstance(tablet.Alias)
+		}
 		if err := inst.SaveTablet(tablet); err != nil {
 			log.Error("Failed to save tablet", slog.String("tablet", tabletAliasString), slog.Any("error", err))
 			continue
