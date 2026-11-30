@@ -19,6 +19,7 @@ package logic
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -290,6 +291,85 @@ func TestShouldWatchTablet_Ring(t *testing.T) {
 			assert.Equal(t, tc.want, shouldWatchTablet(tc.tablet))
 		})
 	}
+}
+
+// TestRefreshTabletsAndShards_RingMembershipChange tests that when the ring
+// membership moves a shard away from this instance, the next refresh forgets
+// the shard, its tablets and their instances, and that the next refresh after
+// the shard moves back discovers them again.
+func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
+	oldTs := ts
+	t.Cleanup(func() {
+		ts = oldTs
+		db.ClearVTOrcDatabase()
+	})
+	inst.InitializeForgetAliasesCache()
+
+	ctx := t.Context()
+	ts = memorytopo.NewServer(ctx, cell1)
+	require.NoError(t, ts.CreateKeyspace(ctx, keyspace, keyspaceDurabilityNone))
+	require.NoError(t, ts.CreateShard(ctx, keyspace, shard))
+	tablets := []*topodatapb.Tablet{tab100, tab101, tab102}
+	for _, tablet := range tablets {
+		require.NoError(t, ts.CreateTablet(ctx, tablet))
+	}
+
+	// Of a ring of 4 with one watcher per shard, exactly one member watches the shard.
+	owner := slices.Collect(maps.Keys(watchersFor(keyspace, shard, 4, 1)))[0]
+	nonOwner := (owner + 1) % 4
+
+	// The loader records an instance for each tablet, as discovery does.
+	discovered := 0
+	loader := func(alias *topodatapb.TabletAlias) {
+		discovered++
+		_, err := db.ExecVTOrc(`INSERT OR REPLACE INTO database_instance
+			(alias, hostname, port, tablet_type, cell, server_id, version, binlog_format, log_bin, log_replica_updates,
+			 binary_log_file, binary_log_pos, source_host, source_port, replica_net_timeout, heartbeat_interval,
+			 replica_sql_running, replica_io_running, source_log_file, read_source_log_pos, relay_source_log_file, exec_source_log_pos,
+			 last_checked, last_seen)
+			VALUES (?, 'localhost', 6711, 2, ?, 100, '8.0.31', 'ROW', 1, 1, 'bin.000001', 0, '', 0, 8, 4.0, 1, 1, '', 0, '', 0,
+			 DATETIME('now'), DATETIME('now'))`, topoproto.TabletAliasString(alias), alias.Cell)
+		require.NoError(t, err)
+	}
+	refresh := func() {
+		require.NoError(t, refreshAllShards(ctx, keyspace))
+		require.NoError(t, refreshTabletsUsing(ctx, loader, false /* forceRefresh */))
+	}
+	// watched returns the number of tablets, shards and instances that VTOrc
+	// holds records for.
+	watched := func() []int {
+		shardNames, err := inst.ReadShardNames(keyspace)
+		require.NoError(t, err)
+		var instances int
+		require.NoError(t, db.QueryVTOrc("select count(*) as c from database_instance", nil, func(row sqlutils.RowMap) error {
+			instances = row.GetInt("c")
+			return nil
+		}))
+		stats, err := inst.ReadKeyspaceShardStats()
+		require.NoError(t, err)
+		var tabletCount int
+		for _, s := range stats {
+			tabletCount += int(s.TabletCount)
+		}
+		return []int{tabletCount, len(shardNames), instances}
+	}
+
+	setRingConfig(t, 4, owner, 1)
+	refresh()
+	assert.Equal(t, []int{3, 1, 3}, watched(), "the owner watches the shard")
+	assert.Equal(t, 3, discovered)
+
+	setRingConfig(t, 4, nonOwner, 1)
+	refresh()
+	assert.Equal(t, []int{0, 0, 0}, watched(), "the shard, its tablets and their instances are forgotten")
+	outdated, err := inst.ReadOutdatedInstances()
+	require.NoError(t, err)
+	assert.Empty(t, outdated, "no forgotten instance is polled")
+
+	setRingConfig(t, 4, owner, 1)
+	refresh()
+	assert.Equal(t, []int{3, 1, 3}, watched(), "the shard is watched again")
+	assert.Equal(t, 6, discovered)
 }
 
 // TestInitializeShardsToWatch tests that we initialize the shardsToWatch map correctly

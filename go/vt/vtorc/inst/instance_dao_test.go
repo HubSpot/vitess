@@ -810,6 +810,29 @@ func TestForgetInstanceAndInstanceIsForgotten(t *testing.T) {
 	}
 }
 
+func TestForgetOrphanedInstances(t *testing.T) {
+	defer db.ClearVTOrcDatabase()
+	for _, query := range initialSQL {
+		_, err := db.ExecVTOrc(query)
+		require.NoError(t, err)
+	}
+	// The instance of zone1-0000000112 outlives its tablet.
+	_, err := db.ExecVTOrc(`DELETE FROM vitess_tablet WHERE alias = 'zone1-0000000112'`)
+	require.NoError(t, err)
+
+	require.NoError(t, ForgetOrphanedInstances())
+
+	// readInstancesByCondition starts from vitess_tablet, so it cannot see an
+	// instance without a tablet. The table is read directly instead.
+	var aliases []string
+	require.NoError(t, db.QueryVTOrc(`SELECT alias FROM database_instance`, nil, func(row sqlutils.RowMap) error {
+		aliases = append(aliases, row.GetString("alias"))
+		return nil
+	}))
+	assert.NotContains(t, aliases, "zone1-0000000112")
+	assert.Len(t, aliases, 3, "the instances that have a tablet are kept")
+}
+
 func TestGetDatabaseState(t *testing.T) {
 	// Clear the database after the test. The easiest way to do that is to run all the initialization commands again.
 	defer func() {
