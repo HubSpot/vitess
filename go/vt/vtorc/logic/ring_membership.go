@@ -168,6 +168,13 @@ func newRingMembership(conn topo.Conn, self string, clusters []string, heartbeat
 	}
 }
 
+// ringMemberID returns the id of the ring member that runs on host and listens
+// on port. The id is the name of the member's registration in the topology
+// server.
+func ringMemberID(host string, port int) string {
+	return fmt.Sprintf("%s-%d", host, port)
+}
+
 // startRingMembership registers this instance in the ring and starts its
 // heartbeat.
 func startRingMembership() error {
@@ -179,7 +186,7 @@ func startRingMembership() error {
 	if err != nil {
 		return err
 	}
-	ringMembers = newRingMembership(conn, fmt.Sprintf("%s:%d", host, servenv.Port()), clustersToWatch, config.GetTopoInformationRefreshDuration())
+	ringMembers = newRingMembership(conn, ringMemberID(host, servenv.Port()), clustersToWatch, config.GetTopoInformationRefreshDuration())
 	ringMembers.start()
 	return nil
 }

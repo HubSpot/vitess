@@ -399,6 +399,20 @@ func TestRingMembership_RegistrationThatNeverChangesIsNeverCounted(t *testing.T)
 	})
 }
 
+// TestRingMemberID verifies that the id of a ring member is a valid name for a
+// file in every topology server, and that no two members get the same id. A
+// colon in a file name is not accepted by all of them, so the port is separated
+// from the host name by a hyphen. A port has no hyphen, so the last hyphen of an
+// id always separates the port, whatever the host name contains.
+func TestRingMemberID(t *testing.T) {
+	assert.Equal(t, "vtorc-0.vtorc-15000", ringMemberID("vtorc-0.vtorc", 15000))
+	assert.NotEqual(t, ringMemberID("vtorc-1", 5), ringMemberID("vtorc", 15), "the host name and the port cannot be told apart")
+	for _, id := range []string{ringMemberID("vtorc-0", 15000), ringMemberID("localhost", 80)} {
+		assert.NotContains(t, id, ":")
+		assert.NotContains(t, id, "/")
+	}
+}
+
 // TestRingMembership_ClustersToWatchSelectTheRing verifies that instances only
 // rank shards against instances that watch the same clusters.
 func TestRingMembership_ClustersToWatchSelectTheRing(t *testing.T) {
