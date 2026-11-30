@@ -32,8 +32,10 @@ import (
 
 	"vitess.io/vitess/go/stats"
 	"vitess.io/vitess/go/vt/log"
+	vtrpcpb "vitess.io/vitess/go/vt/proto/vtrpc"
 	"vitess.io/vitess/go/vt/servenv"
 	"vitess.io/vitess/go/vt/topo"
+	"vitess.io/vitess/go/vt/vterrors"
 	"vitess.io/vitess/go/vt/vtorc/config"
 	"vitess.io/vitess/go/vt/vtorc/process"
 )
@@ -103,7 +105,7 @@ func shouldWatchInRing(keyspace, shard string) bool {
 // starting discovery.
 func validateRingConfig(watchersPerShard int) error {
 	if watchersPerShard < 0 {
-		return fmt.Errorf("--vtorc-ring-watchers-per-shard must be >= 0, got %d", watchersPerShard)
+		return vterrors.Errorf(vtrpcpb.Code_INVALID_ARGUMENT, "--vtorc-ring-watchers-per-shard must be >= 0, got %d", watchersPerShard)
 	}
 	return nil
 }

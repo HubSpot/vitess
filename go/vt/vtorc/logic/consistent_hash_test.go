@@ -24,6 +24,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	vtrpcpb "vitess.io/vitess/go/vt/proto/vtrpc"
+	"vitess.io/vitess/go/vt/vterrors"
 )
 
 // ringMemberIDs returns the member ids "0" to "size-1".
@@ -267,7 +270,9 @@ func TestIsRingWatcher_ReasonableDistribution(t *testing.T) {
 func TestValidateRingConfig(t *testing.T) {
 	assert.NoError(t, validateRingConfig(0), "0 disables the ring")
 	assert.NoError(t, validateRingConfig(3))
-	assert.ErrorContains(t, validateRingConfig(-1), "--vtorc-ring-watchers-per-shard must be >= 0")
+	err := validateRingConfig(-1)
+	assert.ErrorContains(t, err, "--vtorc-ring-watchers-per-shard must be >= 0")
+	assert.Equal(t, vtrpcpb.Code_INVALID_ARGUMENT, vterrors.Code(err))
 }
 
 // TestIsRingWatcher_PeerOrderDoesNotMatter verifies that the members can be
