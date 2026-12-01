@@ -319,9 +319,9 @@ func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
 	nonOwner := (owner + 1) % 4
 
 	// The loader records an instance for each tablet, as discovery does.
-	discovered := 0
+	var discovered atomic.Int32
 	loader := func(alias *topodatapb.TabletAlias) {
-		discovered++
+		discovered.Add(1)
 		_, err := db.ExecVTOrc(`INSERT OR REPLACE INTO database_instance
 			(alias, hostname, port, tablet_type, cell, server_id, version, binlog_format, log_bin, log_replica_updates,
 			 binary_log_file, binary_log_pos, source_host, source_port, replica_net_timeout, heartbeat_interval,
@@ -329,7 +329,7 @@ func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
 			 last_checked, last_seen)
 			VALUES (?, 'localhost', 6711, 2, ?, 100, '8.0.31', 'ROW', 1, 1, 'bin.000001', 0, '', 0, 8, 4.0, 1, 1, '', 0, '', 0,
 			 DATETIME('now'), DATETIME('now'))`, topoproto.TabletAliasString(alias), alias.Cell)
-		require.NoError(t, err)
+		assert.NoError(t, err)
 	}
 	refresh := func() {
 		require.NoError(t, refreshAllShards(ctx, keyspace))
@@ -357,7 +357,7 @@ func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
 	setRingConfig(t, 4, owner, 1)
 	refresh()
 	assert.Equal(t, []int{3, 1, 3}, watched(), "the owner watches the shard")
-	assert.Equal(t, 3, discovered)
+	assert.EqualValues(t, 3, discovered.Load())
 
 	setRingConfig(t, 4, nonOwner, 1)
 	refresh()
@@ -369,7 +369,7 @@ func TestRefreshTabletsAndShards_RingMembershipChange(t *testing.T) {
 	setRingConfig(t, 4, owner, 1)
 	refresh()
 	assert.Equal(t, []int{3, 1, 3}, watched(), "the shard is watched again")
-	assert.Equal(t, 6, discovered)
+	assert.EqualValues(t, 6, discovered.Load())
 	// The tablets were forgotten a moment ago, and discovery skips a forgotten
 	// tablet until its entry in the forget cache expires.
 	for _, tablet := range tablets {
