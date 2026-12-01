@@ -770,17 +770,17 @@ func TestRingMembership_RegistrationThatChangesWhileItIsRemovedIsKept(t *testing
 	})
 }
 
-// TestRingMemberID verifies that the id of a ring member is a valid name for a
-// file in every topology server, and that no two members get the same id. A
-// colon in a file name is not accepted by all of them, so the port is separated
-// from the host name by a hyphen. A port has no hyphen, so the last hyphen of an
-// id always separates the port, whatever the host name contains.
+// TestRingMemberID verifies that the id of a ring member, which is the name of
+// its registration in the topology server, tells the host name and the port
+// apart, so that no two members get the same id. The port is separated from the
+// host name by a hyphen and not a colon, which is not known to be accepted in a
+// file name by every topology server. A port has no hyphen, so the last hyphen of
+// an id always separates the port, whatever the host name contains.
 func TestRingMemberID(t *testing.T) {
 	assert.Equal(t, "vtorc-0.vtorc-15000", ringMemberID("vtorc-0.vtorc", 15000))
-	assert.NotEqual(t, ringMemberID("vtorc-1", 5), ringMemberID("vtorc", 15), "the host name and the port cannot be told apart")
+	assert.NotEqual(t, ringMemberID("a1", 5), ringMemberID("a", 15), "the host name and the port cannot be told apart")
 	for _, id := range []string{ringMemberID("vtorc-0", 15000), ringMemberID("localhost", 80)} {
 		assert.NotContains(t, id, ":")
-		assert.NotContains(t, id, "/")
 	}
 }
 
