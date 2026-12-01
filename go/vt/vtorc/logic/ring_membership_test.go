@@ -19,9 +19,11 @@ package logic
 import (
 	"context"
 	"errors"
+	"expvar"
 	"log/slog"
 	"os"
 	"path"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -351,6 +353,42 @@ func TestRingMembership_LeaveDuringRefreshKeepsTheView(t *testing.T) {
 		<-refreshed
 		assert.Same(t, before, ringCurrentView.Load(), "a keeps the view that it left with")
 	})
+}
+
+// TestRingMembership_ViewChangeIsLoggedOnce verifies that a change of the ring
+// members is logged once, and not on every refresh, which includes that the
+// members are listed in the same order every time that they are read.
+func TestRingMembership_ViewChangeIsLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelInfo)
+		ring, _ := newTestRing(t, "a", "b", "c", "d", "e")
+		t.Cleanup(func() { ringCurrentView.Store(nil) })
+		for _, member := range ring {
+			member.start()
+		}
+		synctest.Wait()
+		for range 8 {
+			ring["a"].refresh(t.Context())
+			advance(testRingHeartbeat)
+		}
+		assert.Equal(t, 2, strings.Count(logs.String(), "VTOrc ring members changed"), "once when a registers alone, and once when the others are counted")
+	})
+}
+
+// TestRingMembersGauge verifies that VtorcRingMembers is the number of instances
+// that this instance ranks shards against, itself included, and 0 while it
+// watches every shard.
+func TestRingMembersGauge(t *testing.T) {
+	t.Cleanup(func() { ringCurrentView.Store(nil) })
+	gauge := expvar.Get("VtorcRingMembers")
+	require.NotNil(t, gauge)
+
+	ringCurrentView.Store(nil)
+	assert.Equal(t, "0", gauge.String(), "every shard is watched")
+	ringCurrentView.Store(&ringView{self: "a"})
+	assert.Equal(t, "1", gauge.String(), "this instance alone")
+	ringCurrentView.Store(&ringView{self: "a", peers: []string{"b", "c"}})
+	assert.Equal(t, "3", gauge.String(), "this instance and two peers")
 }
 
 // unresponsiveConn is a topology connection whose writes do not return until
