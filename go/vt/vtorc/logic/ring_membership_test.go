@@ -456,6 +456,7 @@ func TestRingMembership_LeaveIsBounded(t *testing.T) {
 		member := newRingMembership(unresponsiveConn{ring["a"].conn, release}, "a", nil, testRingHeartbeat)
 		member.ready = func() bool { return true }
 		member.start()
+		t.Cleanup(member.stop)
 		synctest.Wait()
 
 		start := time.Now()
@@ -463,7 +464,11 @@ func TestRingMembership_LeaveIsBounded(t *testing.T) {
 		assert.Equal(t, 2*ringLeaveTimeout, time.Since(start))
 
 		close(release)
-		<-member.done
+		select {
+		case <-member.done:
+		case <-time.After(testRingHeartbeat):
+			assert.Fail(t, "leaving must have stopped the heartbeat")
+		}
 		assert.Contains(t, logs.String(), "Failed to remove the VTOrc ring registration")
 	})
 }
