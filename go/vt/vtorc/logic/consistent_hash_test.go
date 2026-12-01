@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	vtrpcpb "vitess.io/vitess/go/vt/proto/vtrpc"
 	"vitess.io/vitess/go/vt/vterrors"
@@ -271,7 +272,7 @@ func TestValidateRingConfig(t *testing.T) {
 	assert.NoError(t, validateRingConfig(0), "0 disables the ring")
 	assert.NoError(t, validateRingConfig(3))
 	err := validateRingConfig(-1)
-	assert.ErrorContains(t, err, "--vtorc-ring-watchers-per-shard must be >= 0")
+	require.ErrorContains(t, err, "--vtorc-ring-watchers-per-shard must be >= 0")
 	assert.Equal(t, vtrpcpb.Code_INVALID_ARGUMENT, vterrors.Code(err))
 }
 

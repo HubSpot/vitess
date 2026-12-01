@@ -825,7 +825,7 @@ func TestUnforgetInstance(t *testing.T) {
 }
 
 func TestForgetOrphanedInstances(t *testing.T) {
-	defer db.ClearVTOrcDatabase()
+	t.Cleanup(db.ClearVTOrcDatabase)
 	for _, query := range initialSQL {
 		_, err := db.ExecVTOrc(query)
 		require.NoError(t, err)

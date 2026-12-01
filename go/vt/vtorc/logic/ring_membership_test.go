@@ -37,7 +37,8 @@ import (
 const testRingHeartbeat = time.Second
 
 // advance moves the clock forward and waits for the heartbeats that are due by
-// then to be written.
+// then to be written. It is only called inside a synctest bubble, where Sleep
+// advances the fake clock and nothing waits in real time.
 func advance(d time.Duration) {
 	time.Sleep(d)
 	synctest.Wait()
@@ -355,7 +356,7 @@ func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 		}
 		for _, id := range []string{"a", "b"} {
 			_, _, err := ring["a"].conn.Get(t.Context(), path.Join(ring["a"].dir, id))
-			assert.NoError(t, err, "the registration of %s must not be removed", id)
+			require.NoError(t, err, "the registration of %s must not be removed", id)
 		}
 		assert.Contains(t, logs.String(), "Failed to register in the VTOrc ring")
 	})
