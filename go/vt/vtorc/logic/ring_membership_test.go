@@ -448,6 +448,60 @@ func TestRingMembership_UnreadableRegistrationOnlyDropsItsMember(t *testing.T) {
 	})
 }
 
+// stalledGetConn is a topology connection whose reads of the registration of
+// member, once blocking is set, do not return until their context ends.
+type stalledGetConn struct {
+	topo.Conn
+	member   string
+	blocking atomic.Bool
+}
+
+func (c *stalledGetConn) Get(ctx context.Context, filePath string) ([]byte, topo.Version, error) {
+	if c.blocking.Load() && path.Base(filePath) == c.member {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	return c.Conn.Get(ctx, filePath)
+}
+
+// TestRingMembership_ReadThatRunsOutOfTimeIsAFailedRead verifies that a read
+// that cannot reach every registration in the time that it has is a failed read,
+// like one that cannot reach the ring: the member keeps its view for a TTL and
+// then watches every shard, instead of ranking against a view that shrinks as the
+// registrations that it cannot reach lapse.
+func TestRingMembership_ReadThatRunsOutOfTimeIsAFailedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
+		ring, _ := newTestRing(t, "a", "b")
+		t.Cleanup(func() { ringCurrentView.Store(nil) })
+		stall := &stalledGetConn{Conn: ring["a"].conn, member: "b"}
+		ring["a"].conn = stall
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			ring["a"].refresh(t.Context())
+			advance(testRingHeartbeat)
+		}
+		ring["a"].refresh(t.Context())
+		require.NotNil(t, ringCurrentView.Load())
+		require.Equal(t, []string{"b"}, ringCurrentView.Load().peers)
+
+		stall.blocking.Store(true)
+		for range ringTTLBeats - 1 {
+			advance(testRingHeartbeat)
+			ring["a"].refresh(t.Context())
+			if view := ringCurrentView.Load(); assert.NotNil(t, view, "the previous view is kept within the TTL") {
+				assert.Equal(t, []string{"b"}, view.peers)
+			}
+		}
+		advance(testRingHeartbeat)
+		ring["a"].refresh(t.Context())
+		assert.Nil(t, ringCurrentView.Load(), "every shard is watched once the ring could not be read for a TTL")
+		assert.Contains(t, logs.String(), "Failed to read the VTOrc ring members")
+	})
+}
+
 // TestRingMembership_RegistrationThatNeverChangesIsNeverCounted verifies that a
 // registration left behind by an instance that is gone, which a member that
 // just started reads for the first time, is not counted and is removed.

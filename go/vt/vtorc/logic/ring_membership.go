@@ -357,6 +357,12 @@ func (m *ringMembership) read(ctx context.Context, now time.Time) error {
 		}
 		seen[entry.Name] = observation
 	}
+	if err := ctx.Err(); err != nil {
+		// The registrations that were not reached in time say nothing about their
+		// members, and counting them as unreadable would let them lapse one by
+		// one.
+		return err
+	}
 	m.seen = seen
 	return nil
 }
