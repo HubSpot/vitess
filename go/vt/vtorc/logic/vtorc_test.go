@@ -19,6 +19,7 @@ package logic
 import (
 	"context"
 	"log/slog"
+	"path"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	replicationdatapb "vitess.io/vitess/go/vt/proto/replicationdata"
 	topodatapb "vitess.io/vitess/go/vt/proto/topodata"
 	vttimepb "vitess.io/vitess/go/vt/proto/vttime"
+	"vitess.io/vitess/go/vt/topo"
 	"vitess.io/vitess/go/vt/topo/memorytopo"
 	"vitess.io/vitess/go/vt/topo/topoproto"
 	"vitess.io/vitess/go/vt/vtctl/grpcvtctldserver/testutil"
@@ -87,6 +89,83 @@ func waitForLocksReleaseAndGetTimeWaitedFor() time.Duration {
 	start := time.Now()
 	waitForLocksRelease()
 	return time.Since(start)
+}
+
+// TestRefreshAllInformation_RefreshesTheRing verifies that a refresh reads the
+// ring before it refreshes the shards and tablets that it ranks.
+func TestRefreshAllInformation_RefreshesTheRing(t *testing.T) {
+	useRingGlobals(t, 3, nil)
+	t.Cleanup(func() {
+		ringCurrentView.Store(nil)
+		db.ClearVTOrcDatabase()
+	})
+	db.ClearVTOrcDatabase()
+	_, err := ts.GetOrCreateShard(t.Context(), keyspace, shard)
+	require.NoError(t, err)
+	conn, err := ts.ConnForCell(t.Context(), topo.GlobalCell)
+	require.NoError(t, err)
+
+	member := newRingMembership(conn, "a", nil, 3*time.Second)
+	member.ready = func() bool { return true }
+	member.start()
+	t.Cleanup(func() {
+		member.stop()
+		<-member.done
+	})
+	require.Eventually(t, func() bool {
+		_, _, err := conn.Get(t.Context(), path.Join(member.dir, "a"))
+		return err == nil
+	}, 30*time.Second, 10*time.Millisecond)
+	ringMembers = member
+	ringCurrentView.Store(nil)
+
+	require.NoError(t, refreshAllInformation(t.Context()))
+	assert.NotNil(t, ringCurrentView.Load(), "the refresh publishes the view of the ring")
+}
+
+// deleteRecordingConn is a topology connection that records the files that are
+// deleted through it.
+type deleteRecordingConn struct {
+	topo.Conn
+	deleted chan string
+}
+
+func (c deleteRecordingConn) Delete(ctx context.Context, filePath string, version topo.Version) error {
+	err := c.Conn.Delete(ctx, filePath, version)
+	select {
+	case c.deleted <- filePath:
+	default:
+	}
+	return err
+}
+
+// TestCloseVTOrc_LeavesTheRing verifies that shutting down removes the
+// registration of the instance, so that the other instances take over its shards
+// without waiting for the registration to lapse.
+func TestCloseVTOrc_LeavesTheRing(t *testing.T) {
+	useRingGlobals(t, 3, nil)
+	t.Cleanup(func() {
+		hasReceivedSIGTERM.Store(0)
+		db.ClearVTOrcDatabase()
+	})
+	db.ClearVTOrcDatabase()
+	conn, err := ts.ConnForCell(t.Context(), topo.GlobalCell)
+	require.NoError(t, err)
+
+	deleted := make(chan string, 1)
+	member := newRingMembership(deleteRecordingConn{conn, deleted}, "a", nil, 3*time.Second)
+	member.ready = func() bool { return true }
+	member.start()
+	ringMembers = member
+
+	closeVTOrc()
+
+	select {
+	case deletedPath := <-deleted:
+		assert.Equal(t, path.Join(member.dir, "a"), deletedPath)
+	default:
+		assert.Fail(t, "closeVTOrc must remove the registration of this instance")
+	}
 }
 
 func TestRefreshAllInformation(t *testing.T) {
