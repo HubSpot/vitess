@@ -172,8 +172,8 @@ func requireNoShardActivity(t *testing.T, vtorc *cluster.VTOrcProcess, keyspace,
 	}
 }
 
-// TestConsistentHashRing brings up two VTOrcs that together form a ring of size
-// 2 with a single watcher per shard, so exactly one of them owns the test shard
+// TestConsistentHashRing brings up two VTOrcs that together form a ring with a
+// single watcher per shard, so exactly one of them owns the test shard
 // under rendezvous hashing. It verifies that:
 //   - the owner watches the shard's tablets and the non-owner watches none,
 //   - only the owner elects the initial primary,

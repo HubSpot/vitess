@@ -72,7 +72,7 @@ func TestRingWeight_Deterministic(t *testing.T) {
 	}
 }
 
-func TestRingWeight_VariesWithIndexAndKey(t *testing.T) {
+func TestRingWeight_VariesWithMemberAndKey(t *testing.T) {
 	assert.NotEqual(t, ringWeight("0", "ks/0"), ringWeight("1", "ks/0"),
 		"different members should (almost always) differ")
 	assert.NotEqual(t, ringWeight("0", "ks/0"), ringWeight("0", "ks/1"),
@@ -86,18 +86,18 @@ func TestRingWeight_VariesWithIndexAndKey(t *testing.T) {
 // were computed with an independent xxhash64 implementation.
 func TestRingWeight_Pinned(t *testing.T) {
 	tests := []struct {
-		ringIndex     int
+		member        string
 		keyspaceShard string
 		want          uint64
 	}{
-		{ringIndex: 0, keyspaceShard: "ks/0", want: 0x9f8745d34cb8ba3a},
-		{ringIndex: 3, keyspaceShard: "ks/0", want: 0x1ce1f35fe4ad9f74},
-		{ringIndex: 1, keyspaceShard: "commerce/-80", want: 0xeb003a2a6fdc957f},
-		{ringIndex: 7, keyspaceShard: "customer/80-", want: 0x1547abe0f6f1a706},
+		{member: "0", keyspaceShard: "ks/0", want: 0x9f8745d34cb8ba3a},
+		{member: "3", keyspaceShard: "ks/0", want: 0x1ce1f35fe4ad9f74},
+		{member: "1", keyspaceShard: "commerce/-80", want: 0xeb003a2a6fdc957f},
+		{member: "7", keyspaceShard: "customer/80-", want: 0x1547abe0f6f1a706},
 	}
 	for _, tc := range tests {
-		assert.Equal(t, tc.want, ringWeight(strconv.Itoa(tc.ringIndex), tc.keyspaceShard),
-			"ringWeight(%d, %q)", tc.ringIndex, tc.keyspaceShard)
+		assert.Equal(t, tc.want, ringWeight(tc.member, tc.keyspaceShard),
+			"ringWeight(%q, %q)", tc.member, tc.keyspaceShard)
 	}
 }
 
