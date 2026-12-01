@@ -165,6 +165,42 @@ func TestRingMembership_RegistersOnceReady(t *testing.T) {
 	})
 }
 
+// stuckUpdateConn is a topology connection whose writes only end with their
+// context, and that counts the writes that it was asked for.
+type stuckUpdateConn struct {
+	topo.Conn
+	started atomic.Int32
+}
+
+func (c *stuckUpdateConn) Update(ctx context.Context, _ string, _ []byte, _ topo.Version) (topo.Version, error) {
+	c.started.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestRingMembership_HeartbeatWriteIsBounded verifies that a write of the
+// registration that does not return cannot hold up the writes after it for longer
+// than a heartbeat, so that a topology server that hangs does not make the member
+// lapse once it recovers.
+func TestRingMembership_HeartbeatWriteIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := logtest.Capture(t, slog.LevelWarn)
+		ring, _ := newTestRing(t, "a")
+		conn := &stuckUpdateConn{Conn: ring["a"].conn}
+		member := newRingMembership(conn, "a", nil, testRingHeartbeat)
+		member.ready = func() bool { return true }
+		member.start()
+		t.Cleanup(func() {
+			member.stop()
+			<-member.done
+		})
+
+		advance(3 * testRingHeartbeat)
+		assert.GreaterOrEqual(t, conn.started.Load(), int32(3), "every heartbeat starts a write")
+		assert.Contains(t, logs.String(), "Failed to register in the VTOrc ring")
+	})
+}
+
 // stalledListConn is a topology connection whose directory listings block until
 // their context ends.
 type stalledListConn struct {
@@ -691,6 +727,41 @@ func TestRingMembership_RegistrationThatNeverChangesIsNotCountedAfterAGap(t *tes
 
 		advance(2 * ringTTLBeats * testRingHeartbeat)
 		assert.Empty(t, observePeers(t, ring["a"]), "gone has not changed since it was first seen")
+	})
+}
+
+// beatBeforeDeleteConn is a topology connection that rewrites the registration
+// "gone" just before it is deleted, as its instance does when a heartbeat lands
+// in between.
+type beatBeforeDeleteConn struct {
+	topo.Conn
+}
+
+func (c beatBeforeDeleteConn) Delete(ctx context.Context, filePath string, version topo.Version) error {
+	if path.Base(filePath) == "gone" {
+		if _, err := c.Conn.Update(ctx, filePath, []byte(`{"beat":8}`), nil); err != nil {
+			return err
+		}
+	}
+	return c.Conn.Delete(ctx, filePath, version)
+}
+
+// TestRingMembership_RegistrationThatChangesWhileItIsRemovedIsKept verifies that
+// removing a registration that is found not to change leaves it alone if its
+// instance writes it again in the meantime, because that instance is running.
+func TestRingMembership_RegistrationThatChangesWhileItIsRemovedIsKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a")
+		reader := newRingMembership(beatBeforeDeleteConn{ring["a"].conn}, "a", nil, testRingHeartbeat)
+		_, err := reader.conn.Create(t.Context(), path.Join(reader.dir, "gone"), []byte(`{"beat":7}`))
+		require.NoError(t, err)
+
+		for range 2 * ringTTLBeats {
+			reader.observe(t.Context(), time.Now())
+			advance(testRingHeartbeat)
+		}
+		_, _, err = reader.conn.Get(t.Context(), path.Join(reader.dir, "gone"))
+		assert.NoError(t, err, "the registration was written again while it was removed, so it stays")
 	})
 }
 
