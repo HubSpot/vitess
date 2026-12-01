@@ -302,8 +302,8 @@ func (m *ringMembership) observe(ctx context.Context, now time.Time) *ringView {
 	view := &ringView{self: m.self}
 	for id, observation := range m.seen {
 		// A member only counts once it has been seen for a full TTL and its
-		// registration has been seen to change, which one that an instance that
-		// is gone left behind never does.
+		// registration has been seen to change, which a registration that a
+		// stopped instance left behind never does.
 		if id != m.self && observation.changed && now.Sub(observation.firstSeen) >= m.ttl {
 			view.peers = append(view.peers, id)
 		}
