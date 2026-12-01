@@ -513,6 +513,55 @@ func TestRingMembership_UnreadableRegistrationOnlyDropsItsMember(t *testing.T) {
 	})
 }
 
+// TestRingMembership_RingThatIsGoneIsNotKept verifies that a member whose ring
+// directory is gone, because every registration was removed, watches every shard
+// at once. It is not an unreadable ring, whose last members are kept for a TTL.
+func TestRingMembership_RingThatIsGoneIsNotKept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, _ := newTestRing(t, "a", "b")
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b"}, observePeers(t, ring["a"]))
+
+		for _, id := range []string{"a", "b"} {
+			ring[id].stop()
+			<-ring[id].done
+			require.NoError(t, ring[id].conn.Delete(t.Context(), path.Join(ring[id].dir, id), nil))
+		}
+		_, err := ring["a"].conn.ListDir(t.Context(), ring["a"].dir, false /* full */)
+		require.True(t, topo.IsErrType(err, topo.NoNode), "the ring directory must be gone, got %v", err)
+
+		assert.Nil(t, ring["a"].observe(t.Context(), time.Now()), "a has no registration, so it watches every shard")
+	})
+}
+
+// TestRingMembership_MemberThatLeavesWhileTheRingIsReadIsDropped verifies that
+// a registration that is removed between listing the ring and reading it belongs
+// to a member that left, and is dropped at once rather than kept like one that
+// cannot be read.
+func TestRingMembership_MemberThatLeavesWhileTheRingIsReadIsDropped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ring, factory := newTestRing(t, "a", "b", "c")
+		for _, member := range ring {
+			member.start()
+		}
+		synctest.Wait()
+		for range 4 {
+			observePeers(t, ring["a"])
+			advance(testRingHeartbeat)
+		}
+		require.Equal(t, []string{"b", "c"}, observePeers(t, ring["a"]))
+
+		factory.AddOperationError(memorytopo.Get, "/b$", topo.NewError(topo.NoNode, "b"))
+		assert.Equal(t, []string{"c"}, observePeers(t, ring["a"]), "b is dropped without waiting for the TTL")
+	})
+}
+
 // stalledGetConn is a topology connection whose reads of the registration of
 // member, once blocking is set, do not return until their context ends.
 type stalledGetConn struct {
