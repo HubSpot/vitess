@@ -413,6 +413,7 @@ func TestRingMembership_ReadAfterOutageKeepsLiveMembers(t *testing.T) {
 			require.NoError(t, err, "the registration of %s must not be removed", id)
 		}
 		assert.Contains(t, logs.String(), "Failed to register in the VTOrc ring")
+		assert.Contains(t, logs.String(), "so its members start over", "a read after a gap says that the members start over")
 	})
 }
 

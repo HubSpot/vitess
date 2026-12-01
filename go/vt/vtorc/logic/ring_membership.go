@@ -317,10 +317,11 @@ func (m *ringMembership) read(ctx context.Context, now time.Time) error {
 	if err != nil && !topo.IsErrType(err, topo.NoNode) {
 		return err
 	}
-	if now.Sub(m.lastRead) >= m.ttl {
+	if len(m.seen) > 0 && now.Sub(m.lastRead) >= m.ttl {
 		// Registrations that did not change while they could not be read say
 		// nothing about whether their instances are running, so they start
 		// over.
+		log.Warn("The VTOrc ring was not read for a TTL, so its members start over", slog.Duration("since", now.Sub(m.lastRead)))
 		for _, observation := range m.seen {
 			observation.lastChange = now
 		}
