@@ -154,6 +154,7 @@ func TestRingMembership_JoiningMemberIsCountedOnceWarm(t *testing.T) {
 
 		advance(2 * testRingHeartbeat)
 		assert.Equal(t, []string{"b"}, observePeers(t, ring["a"]), "a does not count c before a full TTL")
+		assert.Empty(t, observePeers(t, ring["c"]), "c still has not seen a and b for a full TTL")
 		advance(testRingHeartbeat)
 		assert.Equal(t, []string{"b", "c"}, observePeers(t, ring["a"]), "a counts c after a full TTL")
 		assert.Equal(t, []string{"a", "b"}, observePeers(t, ring["c"]), "c counts a and b after a full TTL")
