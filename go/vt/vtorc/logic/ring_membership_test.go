@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path"
 	"sync/atomic"
 	"testing"
@@ -30,8 +31,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"vitess.io/vitess/go/vt/log/logtest"
+	"vitess.io/vitess/go/vt/servenv"
 	"vitess.io/vitess/go/vt/topo"
 	"vitess.io/vitess/go/vt/topo/memorytopo"
+	"vitess.io/vitess/go/vt/vtorc/config"
+	"vitess.io/vitess/go/vt/vtorc/process"
 )
 
 const testRingHeartbeat = time.Second
@@ -75,6 +79,65 @@ func observePeers(t *testing.T, member *ringMembership) []string {
 	require.NotNil(t, view, "%s must know the ring", member.self)
 	member.view = view
 	return view.peers
+}
+
+// useRingGlobals replaces the globals that startRingMembership reads for the
+// duration of a test, with a topology server of its own, and stops the heartbeat
+// that it starts.
+func useRingGlobals(t *testing.T, watchersPerShard int, clusters []string) {
+	t.Helper()
+	oldTs, oldClusters, oldWatchers, oldMembers := ts, clustersToWatch, ringWatchersPerShard, ringMembers
+	wasComplete := process.FirstDiscoveryCycleComplete.Load()
+	ts = memorytopo.NewServer(t.Context(), cell1)
+	clustersToWatch, ringWatchersPerShard, ringMembers = clusters, watchersPerShard, nil
+	process.FirstDiscoveryCycleComplete.Store(false)
+	t.Cleanup(func() {
+		if ringMembers != nil {
+			ringMembers.stop()
+			<-ringMembers.done
+		}
+		ts.Close()
+		ts, clustersToWatch, ringWatchersPerShard, ringMembers = oldTs, oldClusters, oldWatchers, oldMembers
+		process.FirstDiscoveryCycleComplete.Store(wasComplete)
+	})
+}
+
+// TestStartRingMembership verifies that the ring membership that the instance
+// starts is named after its host and port, ranks against the instances that
+// watch the same clusters, and registers once the instance has completed its
+// first discovery cycle and not before.
+func TestStartRingMembership(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useRingGlobals(t, 3, []string{"ks1", "ks2"})
+
+		require.NoError(t, startRingMembership())
+		member := ringMembers
+		require.NotNil(t, member)
+		host, err := os.Hostname()
+		require.NoError(t, err)
+		assert.Equal(t, ringMemberID(host, servenv.Port()), member.self)
+		assert.Equal(t, newRingMembership(nil, "", []string{"ks2", "ks1"}, time.Second).dir, member.dir, "the clusters to watch select the ring")
+
+		heartbeat := config.GetTopoInformationRefreshDuration()
+		advance(2 * heartbeat)
+		_, _, err = member.conn.Get(t.Context(), path.Join(member.dir, member.self))
+		assert.True(t, topo.IsErrType(err, topo.NoNode), "no registration before the first discovery cycle completes, got %v", err)
+
+		process.FirstDiscoveryCycleComplete.Store(true)
+		advance(heartbeat)
+		_, _, err = member.conn.Get(t.Context(), path.Join(member.dir, member.self))
+		assert.NoError(t, err, "registered within a heartbeat of the first discovery cycle completing")
+	})
+}
+
+// TestStartRingMembership_DisabledRingDoesNotRegister verifies that an instance
+// that does not set --vtorc-ring-watchers-per-shard does not join the ring, so
+// that the flag at its default changes nothing.
+func TestStartRingMembership_DisabledRingDoesNotRegister(t *testing.T) {
+	useRingGlobals(t, 0, nil)
+
+	require.NoError(t, startRingMembership())
+	assert.Nil(t, ringMembers)
 }
 
 // TestRingMembership_RegistersOnceReady verifies that a member does not

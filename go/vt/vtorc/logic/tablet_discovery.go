@@ -267,11 +267,9 @@ func OpenTabletDiscovery() <-chan time.Time {
 	}
 	// Join the consistent hash ring after the checks that can exit, so that an
 	// instance that exits does not leave a registration behind.
-	if ringWatchersPerShard > 0 {
-		if err := startRingMembership(); err != nil {
-			log.Error("Failed to join the VTOrc ring", slog.Any("error", err))
-			os.Exit(1)
-		}
+	if err := startRingMembership(); err != nil {
+		log.Error("Failed to join the VTOrc ring", slog.Any("error", err))
+		os.Exit(1)
 	}
 	if err := refreshAllInformation(ctx); err != nil {
 		log.Error("failed to initialize topo information", slog.Any("error", err))

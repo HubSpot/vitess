@@ -180,8 +180,11 @@ func ringMemberID(host string, port int) string {
 }
 
 // startRingMembership registers this instance in the ring and starts its
-// heartbeat.
+// heartbeat, unless the ring is disabled.
 func startRingMembership() error {
+	if ringWatchersPerShard <= 0 {
+		return nil
+	}
 	host, err := os.Hostname()
 	if err != nil {
 		return err
