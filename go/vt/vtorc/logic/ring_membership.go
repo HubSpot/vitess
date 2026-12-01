@@ -253,6 +253,11 @@ func (m *ringMembership) refresh(ctx context.Context) {
 	readCtx, cancel := context.WithTimeout(ctx, m.heartbeat/3)
 	defer cancel()
 	view := m.observe(readCtx, time.Now())
+	if m.left.Load() {
+		// leave removes the registration, so a read that was already under way
+		// can come back without it.
+		return
+	}
 	if !view.equal(m.view) {
 		if view == nil {
 			log.Info("VTOrc ring members unknown, watching every shard")

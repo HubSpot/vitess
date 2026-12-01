@@ -235,6 +235,60 @@ func TestRingMembership_LeftMemberKeepsItsView(t *testing.T) {
 	})
 }
 
+// gatedListConn is a topology connection whose directory listings, once
+// blocking is set, report that they started and then wait for release.
+type gatedListConn struct {
+	topo.Conn
+	blocking atomic.Bool
+	started  chan struct{}
+	release  chan struct{}
+}
+
+func (c *gatedListConn) ListDir(ctx context.Context, dirPath string, full bool) ([]topo.DirEntry, error) {
+	if c.blocking.Load() {
+		c.started <- struct{}{}
+		<-c.release
+	}
+	return c.Conn.ListDir(ctx, dirPath, full)
+}
+
+// TestRingMembership_LeaveDuringRefreshKeepsTheView verifies that a member that
+// leaves while a refresh is reading the ring keeps its view. That refresh lists
+// the ring after the registration of the member was removed, and would take it
+// for a lapsed registration and watch every shard.
+func TestRingMembership_LeaveDuringRefreshKeepsTheView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logtest.Capture(t, slog.LevelWarn)
+		ring, _ := newTestRing(t, "a", "b")
+		t.Cleanup(func() { ringCurrentView.Store(nil) })
+		gate := &gatedListConn{Conn: ring["a"].conn, started: make(chan struct{}), release: make(chan struct{})}
+		ring["a"].conn = gate
+		ring["a"].start()
+		ring["b"].start()
+		synctest.Wait()
+		for range 4 {
+			ring["a"].refresh(t.Context())
+			advance(testRingHeartbeat)
+		}
+		ring["a"].refresh(t.Context())
+		before := ringCurrentView.Load()
+		require.NotNil(t, before)
+		require.Equal(t, []string{"b"}, before.peers)
+
+		gate.blocking.Store(true)
+		refreshed := make(chan struct{})
+		go func() {
+			defer close(refreshed)
+			ring["a"].refresh(t.Context())
+		}()
+		<-gate.started
+		ring["a"].leave()
+		close(gate.release)
+		<-refreshed
+		assert.Same(t, before, ringCurrentView.Load(), "a keeps the view that it left with")
+	})
+}
+
 // unresponsiveConn is a topology connection whose writes do not return until
 // release is closed, and whose deletions only end with their context.
 type unresponsiveConn struct {
