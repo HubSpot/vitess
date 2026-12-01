@@ -398,7 +398,8 @@ func TestRefreshAllShards_Ring(t *testing.T) {
 		clusters      []string
 		expectedSaved []string
 	}{
-		{name: "ring disabled saves every shard", ringSize: 1, ringIndex: 0, expectedSaved: []string{"-40", "40-80", "80-c0", "c0-"}},
+		{name: "unknown ring members saves every shard", ringSize: 0, expectedSaved: []string{"-40", "40-80", "80-c0", "c0-"}},
+		{name: "ring of one member saves every shard", ringSize: 1, ringIndex: 0, expectedSaved: []string{"-40", "40-80", "80-c0", "c0-"}},
 		{name: "ring index 0 saves the shards it watches", ringSize: 2, ringIndex: 0, expectedSaved: []string{"80-c0", "c0-"}},
 		{name: "ring index 1 saves the shards it watches", ringSize: 2, ringIndex: 1, expectedSaved: []string{"-40", "40-80"}},
 		{name: "ring and clusters intersect", ringSize: 2, ringIndex: 0, clusters: []string{"ks1/-80", "ks1/c0-"}, expectedSaved: []string{"c0-"}},
