@@ -148,10 +148,12 @@ type ringMembership struct {
 }
 
 // ringObservation is what this instance has seen of one member's registration.
+// changed is whether the content was seen to change after it was first seen.
 type ringObservation struct {
 	content    string
 	firstSeen  time.Time
 	lastChange time.Time
+	changed    bool
 }
 
 // newRingMembership returns a ring membership for the instance self.
@@ -296,10 +298,10 @@ func (m *ringMembership) observe(ctx context.Context, now time.Time) *ringView {
 	}
 	view := &ringView{self: m.self}
 	for id, observation := range m.seen {
-		// A member only counts once it has been seen for a full TTL, and by
-		// then it has changed, because registrations that stay unchanged for a
-		// TTL are removed by read.
-		if id != m.self && now.Sub(observation.firstSeen) >= m.ttl {
+		// A member only counts once it has been seen for a full TTL and its
+		// registration has been seen to change, which one that an instance that
+		// is gone left behind never does.
+		if id != m.self && observation.changed && now.Sub(observation.firstSeen) >= m.ttl {
 			view.peers = append(view.peers, id)
 		}
 	}
@@ -345,7 +347,7 @@ func (m *ringMembership) read(ctx context.Context, now time.Time) error {
 		case observation == nil:
 			observation = &ringObservation{content: string(content), firstSeen: now, lastChange: now}
 		case observation.content != string(content):
-			observation.content, observation.lastChange = string(content), now
+			observation.content, observation.lastChange, observation.changed = string(content), now, true
 		}
 		if now.Sub(observation.lastChange) >= m.ttl {
 			// Deleting at the version that was read leaves a registration

@@ -468,6 +468,26 @@ func TestRingMembership_RegistrationThatNeverChangesIsNeverCounted(t *testing.T)
 	})
 }
 
+// TestRingMembership_RegistrationThatNeverChangesIsNotCountedAfterAGap verifies
+// that a registration that was never seen to change is not counted after a gap
+// in reading, even though it has been seen for longer than the TTL by then. A gap
+// makes the registrations start over, because they could not change while they
+// could not be read.
+func TestRingMembership_RegistrationThatNeverChangesIsNotCountedAfterAGap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logtest.Capture(t, slog.LevelWarn)
+		ring, _ := newTestRing(t, "a")
+		ring["a"].start()
+		synctest.Wait()
+		_, err := ring["a"].conn.Create(t.Context(), path.Join(ring["a"].dir, "gone"), []byte(`{"beat":7}`))
+		require.NoError(t, err)
+		assert.Empty(t, observePeers(t, ring["a"]))
+
+		advance(2 * ringTTLBeats * testRingHeartbeat)
+		assert.Empty(t, observePeers(t, ring["a"]), "gone has not changed since it was first seen")
+	})
+}
+
 // TestRingMemberID verifies that the id of a ring member is a valid name for a
 // file in every topology server, and that no two members get the same id. A
 // colon in a file name is not accepted by all of them, so the port is separated
