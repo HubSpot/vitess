@@ -306,7 +306,6 @@ func ContinuousDiscovery() {
 			//nolint:errcheck
 			go func() {
 				go inst.ForgetLongUnseenInstances()
-				go inst.ForgetOrphanedInstances()
 				go inst.ExpireAudit()
 				go inst.ExpireStaleInstanceBinlogCoordinates()
 				go ExpireRecoveryDetectionHistory()

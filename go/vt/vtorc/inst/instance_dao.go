@@ -1228,17 +1228,6 @@ func ForgetInstance(tabletAlias *topodatapb.TabletAlias) error {
 	return nil
 }
 
-// ForgetOrphanedInstances removes the instances of tablets that VTOrc no longer
-// holds. Discovery that is in flight when a tablet is forgotten can write the
-// tablet's instance after the tablet is gone, and nothing else would remove it.
-func ForgetOrphanedInstances() error {
-	_, err := db.ExecVTOrc(`DELETE FROM database_instance WHERE alias NOT IN (SELECT alias FROM vitess_tablet)`)
-	if err != nil {
-		log.Error("Failed to forget orphaned instances", slog.Any("error", err))
-	}
-	return err
-}
-
 // ForgetLongUnseenInstances will remove entries of all instances that have long since been last seen.
 func ForgetLongUnseenInstances() error {
 	sqlResult, err := db.ExecVTOrc(`DELETE
