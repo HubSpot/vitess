@@ -744,7 +744,7 @@ type beatBeforeDeleteConn struct {
 
 func (c beatBeforeDeleteConn) Delete(ctx context.Context, filePath string, version topo.Version) error {
 	if path.Base(filePath) == "gone" {
-		if _, err := c.Conn.Update(ctx, filePath, []byte(`{"beat":8}`), nil); err != nil {
+		if _, err := c.Update(ctx, filePath, []byte(`{"beat":8}`), nil); err != nil {
 			return err
 		}
 	}
